@@ -1,6 +1,7 @@
 {
- "exe": "/home/yu/src/Strata-0.2.18/engine/build-q4lite/strata",
+ "exe": "/home/yu/src/Strata-0.2.25/build-q4lite/strata",
  "args": [
+  "--vision",
   "--pack",
   "/home/yu/models/qwen4-35b-a3b/pack",
   "--native",
@@ -28,13 +29,15 @@
   "--kv",
   "q4_0",
   "--kv-resident",
-  "1048576",
+  "20480",
   "--gpu",
   "1,2,0",
   "--layer-split",
   "15,27",
   "--prompt-cache-every",
-  "1024"
+  "1024",
+  "--slots",
+  "2"
  ],
  "cwd": "/home/yu/.local/share/strata/terminal/0.1.54",
  "tokenizer": "/home/yu/models/qwen4-35b-a3b/pack/tokenizer",
@@ -49,8 +52,9 @@
   0
  ],
  "gpus_asked": true,
- "layer_split": "18,32",
+ "layer_split": "15,27",
  "args_written": [
+  "--vision",
   "--pack",
   "/home/yu/models/qwen4-35b-a3b/pack",
   "--native",
@@ -78,13 +82,15 @@
   "--kv",
   "q4_0",
   "--kv-resident",
-  "1048576",
+  "20480",
   "--gpu",
   "1,2,0",
   "--layer-split",
   "15,27",
   "--prompt-cache-every",
-  "1024"
+  "1024",
+  "--slots",
+  "2"
  ],
  "host": "0.0.0.0",
  "open_browser": false,
@@ -107,6 +113,14 @@
   "debian",
   "debian.lan"
  ],
- "vision": null,
- "reasoning_effort": "none"
+ "vision": {
+  "exe": "/home/yu/src/Strata-0.2.25/build-vision/bin/strata-vision",
+  "mmproj": "/home/yu/models/qwen4-35b-a3b/mmproj-Qwen4-35B-A3B-Heretic-BF16.gguf",
+  "model": "/home/yu/models/qwen4-35b-a3b/split/Qwen4-35B-A3B-Heretic-IQ4_XS-split.gguf",
+  "gpu": false,
+  "max_tokens": 300,
+  "threads": 16
+ },
+ "reasoning_effort": "none",
+ "parallel": 2
 }

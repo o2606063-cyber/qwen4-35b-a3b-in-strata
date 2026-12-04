@@ -2,14 +2,18 @@
 
 在 **2×Tesla P100（sm_60）+ 1×RTX 3050** 的老矿卡上，用自编译的 [Strata](https://github.com/Niko1221/Strata) 引擎跑 **Qwen4-35B-A3B**（无审查 Heretic IQ4_XS 拆分版），并接上 **真 MTP 草稿器**，拿到：
 
-| 指标 | 数值 |
-|---|---|
-| 上下文 | **1M**（`--max-context 1048576`，实测 102K 针检索命中） |
-| 填充 · 8K（新鲜） | **1218 tok/s** |
-| 填充 · 32K（冷） | **3142 tok/s** |
-| 解码 · 代码类 | **72-75 tok/s** |
-| 多轮对话（第 2 轮起） | **0.2-0.3 秒**（前缀复用生效后） |
-| 显存 / 内存 | 6.9 / 11.3 / 9.9 GB · 23 / 31.9 GB |
+| 指标 | 单槽（1M） | 双槽（2×512K，现用） |
+|---|---|---|
+| 上下文 | **1M** | **2×512K** |
+| 填充 · 8K（新鲜） | **1218 tok/s** | ~1000 tok/s |
+| 填充 · 32K（冷） | **3142 tok/s** | ~2400 tok/s |
+| 解码 · 单人 | **72-75 tok/s** | **48-58 tok/s** |
+| 解码 · 两人同时 | 排队 | **各 41-42 tok/s（聚合 83.5）** |
+| 多轮对话（第 2 轮起） | **0.2-0.3 秒** | 同（每槽独立复用） |
+| **识图** | ✅ 3.4 s 答对四象限 | ✅ 同 |
+| 显存 / 内存 | 6.9 / 11.3 / 9.9 GB · 23 / 31.9 GB | 6.9 / 12.6 / 10.9 GB · 26 / 31.9 GB |
+
+> 单槽解码更快（72 vs 48），双槽能让两个人同时用。取舍见 [docs/tuning-log.md](docs/tuning-log.md)。
 
 ## 📦 下载
 
@@ -38,10 +42,12 @@
 | 显存 | 40 GB 合计 |
 | 内存 | 31.9 GB（DDR4） |
 | OS | Debian 13，驱动 580 系，CUDA 12.9 工具链 |
-| 引擎 | Strata 0.2.18 自编译（`-DSTRATA_GEOMETRY=q4_lite -DSTRATA_EXPERIMENTAL_SM60=ON`） |
+| 引擎 | Strata **0.2.25** 自编译（`-DSTRATA_GEOMETRY=qwen4_35b_a3b -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES="60;86"`） |
+| 视觉 | `strata-vision` 0.2.25 own-tower（**CPU 构建**，读取 `mmproj`，引擎加 `--vision`） |
 | 模型 | `synthetic0x/Qwen4-35B-A3B-Heretic-GGUF` 的 `IQ4_XS`（31.26 GiB）+ MTP 侧车 |
 
 **Pascal 注意**：官方二进制没有 sm_60（CUDA 13 已弃），必须自己编；`-DSTRATA_EXPERIMENTAL_SM60=ON` 是前提。
+**0.2.25 注意**：它**还没含** PR #7774 的 Qwen4 补丁，所以必须先把 `qsa_pattn.cu` 的 `STRATA_QSA_GROUP` 守卫和 `qwen4_35b_a3b.hpp` 几何头从本仓库/旧版移植过去，否则 `G=8` 的 `static_assert` 会让编译失败。
 
 ## 3. 快速开始
 
@@ -49,12 +55,18 @@
 # 0) 环境
 export STRATA_GGUF_PY=/path/to/llama.cpp/gguf-py
 
-# 1) 编引擎（几何 q4_lite）
+# 1) 编引擎（0.2.25；几何用我们自己的 qwen4_35b_a3b 头）
 cmake -S engine -B build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
       -DCMAKE_CUDA_ARCHITECTURES="60;86" -DSTRATA_EXPERIMENTAL_SM60=ON \
-      -DSTRATA_GEOMETRY=q4_lite
+      -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.9/bin/nvcc \
+      -DSTRATA_GEOMETRY=qwen4_35b_a3b
 cmake --build build-q4lite --target strata -j 8
+
+# 1b) 编视觉工具（CPU-only，own-tower，不依赖 llama.cpp）
+cmake -S terminal/tools/vision -B build-vision -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF
+cmake --build build-vision --target strata-vision -j 8
 
 # 2) 拆分融合张量（输出 40 层主干视图，逐字节无损）
 python3 scripts/split_gguf.py --gguf Qwen4-35B-A3B-...-IQ4_XS.gguf --out trunk40.gguf
@@ -114,7 +126,25 @@ reasoningEfforts: { "off": none }
 - **`ignore_merges` 未实现**：llama.cpp 对 `tokenizer.ggml.pre="qwen4"` 设了 `ignore_merges=true`，Strata 只映射了 pre-tokenizer 规则 → 纯文本 tokenize 可能与 llama.cpp 有细微差异；
 - **跨会话共享系统提示不复用**：引擎按会话匹配检查点，`--prompt-cache-root` 无法让两个不同会话共享同一段系统提示；
 - **首个请求偏慢**：短 prompt 有约 0.78 s 的固定开销（未找到可调旋钮）；
-- **vision 不可用**：0.1.59 的 `strata-vision` 读不了 `qwen4` tokenizer，需 0.2.25 的 own-tower 版本。
+- **双槽会关掉流水线重叠**：开 `--slots 2` 后单人解码 72 → 48（`adaptive overlap: off`），换来两人并行；
+- **2M 上下文不可行**：锁页 KV 会吃穿 32 GB 内存（实测把整机拖到 sshd 失联，只能硬重启）——务必给服务加 `MemoryMax=`。
+
+## 6.1 识图（vision）
+
+0.2.25 起可行，profile 里加 `--vision` 与 vision 块：
+
+```json
+"vision": {
+  "exe": ".../build-vision/bin/strata-vision",
+  "mmproj": ".../mmproj-Qwen4-35B-A3B-Heretic-BF16.gguf",
+  "model": ".../Qwen4-35B-A3B-Heretic-IQ4_XS-split.gguf",
+  "gpu": false, "max_tokens": 300, "threads": 16
+}
+```
+
+实测：`/health` → `"images": true`；四象限测试图（红/绿/蓝/黄）答对，3.4 s；视觉塔以 CPU 运行（`own tower (qwen3vl_merger, 27 layers, width 1152) loaded in 0.4 s`），不占显存。
+
+> 0.1.59 的 `strata-vision` 读不了 `qwen4` tokenizer（`unknown pre-tokenizer type`），必须 0.2.25 的 own-tower 版本。
 
 ## 7. 第三方来源与许可
 

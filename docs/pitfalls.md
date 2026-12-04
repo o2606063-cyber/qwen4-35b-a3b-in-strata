@@ -63,3 +63,36 @@ prompt 32768 tokens = 32767 reused + 1 read in 18 ms   → 149,352 tok/s
 
 - `pack/tokenizer/` 里的 `tokenizer.json` 的 `pre` 值必须被包装器认识（见第 4 条）；
 - 服务端**不要**强制 `enable_thinking=false`：与请求里的 `reasoning_effort=high` 冲突会返回 500（模板 `raise_exception`）。交给请求控制（`none` = 不思考）。
+
+## 11. 升到 0.2.25 之前必须移植的两个补丁
+
+0.2.25（2026-12-03 发布）**还没有** PR #7774 的 Qwen4 支持，直接编会失败：
+
+- `engine/src/kernels/cuda/qsa_pattn.cu`：文件里有 `constexpr int G = 12;` 加 `static_assert(G == n_head / n_head_kv)`，而 q4_lite 是 16/2=8 → `static_assert` 直接报错。要加 `STRATA_QSA_GROUP` 守卫：非 12 时不编译这条 opt-in 测试路径，并在 `pattn_mode()` 里如实报告"路径不存在"；
+- `engine/include/strata/core/geometries/qwen4_35b_a3b.hpp`：我们自己的几何头（内含 `#define STRATA_QSA_GROUP 8`），配置时用 `-DSTRATA_GEOMETRY=qwen4_35b_a3b`。
+
+## 12. vision 必须挂 0.2.25 的 own-tower 版本
+
+- 0.1.54 / 0.1.59 的 `strata-vision` 读不了 `qwen4` tokenizer（`unknown pre-tokenizer type`）；
+- 0.2.25 的 own-tower（`terminal/tools/vision/own`）可以，**CPU 构建即可**：
+  `cmake -S terminal/tools/vision -B build-vision -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF`；
+- profile 里给 `vision.exe` / `mmproj` / `model` / `gpu:false` / `max_tokens` / `threads`，引擎参数再加 `--vision`；验证看 `/health` 的 `"images": true` 与 `/v1/models` 的 `input_modalities`；
+- 视觉塔以 CPU 运行（RSS 约 900 MB），不占显存，但会和 prefill 抢 CPU 线程 —— `threads` 别开满。
+
+## 13. 内存没有上限 = 整机离线
+
+实测：`--slots 2 --max-context 2097152 --kv q4_0 --kv-resident 20480` 让锁页 KV 超过 31.9 GB → 整机 thrash：
+`ping` 不通、`ssh` 报 `Connection timed out during banner exchange`，但 **TCP 22 仍可连**（内核活着、sshd 饿死）。
+
+**两条硬规矩**：
+
+1. 服务单元加 `MemoryMax=`（本机 29G；超了只杀服务，systemd 会重启），别让内核去全局回收；
+2. 测激进配置前先算账：KV 字节 ≈ cells × bytes/cell，预留 ≥ 1.3 倍；**32 GB 机器上 1M 单槽是上限，2M 不可行**。
+
+## 14. 双槽的代价
+
+`--slots N` 会关掉层切分流水线的重叠（日志 `adaptive overlap: off: not on a layer split`）：
+
+- 单人解码 **72 → 48**（−33%），换来两人并行各约 42（聚合 83.5）；
+- **1M × 2 槽装不下**（3050 每个 slot session 要 3.03 GiB）→ 必须 `--kv-resident 20480` 开 KV 流式；
+- 包装器 `--parallel` 与 args 里的 `--slots` 二选一，同时给会报 `parallel override conflicts with --batch/--slots in run config args`。
