@@ -11,6 +11,9 @@
 | 多轮对话（第 2 轮起） | **0.2-0.3 秒**（前缀复用生效后） |
 | 显存 / 内存 | 6.9 / 11.3 / 9.9 GB · 23 / 31.9 GB |
 
+## 📦 下载
+
+[v0.1.0 Release](https://github.com/o2606063-cyber/qwen4-35b-a3b-in-strata/releases/tag/v0.1.0) —— qwen4-strata-v0.1.0.zip（21,865 bytes，sha256 477f3cc3…f233）
 同机对比 **llama.cpp**（`-ub 2048 -b 8192`，三卡，192K）：解码 +25%、8K 填充 +13%、32K 填充 +228%、上下文 5.2×。
 
 ---
