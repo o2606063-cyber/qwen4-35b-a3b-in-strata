@@ -2,9 +2,9 @@
 
 在 **2×Tesla P100（sm_60）+ 1×RTX 3050** 的老矿卡上，用自编译的 [Strata](https://github.com/Niko1221/Strata) 引擎跑 **Qwen4-35B-A3B**（无审查 Heretic IQ4_XS 拆分版），并接上 **真 MTP 草稿器**，拿到：
 
-| 指标 | 单槽（1M） | 双槽（2×512K，现用） |
+| 指标 | 单槽（1M，现用） | 双槽（2×512K，可选） |
 |---|---|---|
-| 上下文 | **1M** | **2×512K** |
+| 上下文 | **1M**（实测 **793K 深度针检索命中**） | **2×512K** |
 | 填充 · 8K（新鲜） | **1218 tok/s** | ~1000 tok/s |
 | 填充 · 32K（冷） | **3142 tok/s** | ~2400 tok/s |
 | 解码 · 单人 | **72-75 tok/s** | **48-58 tok/s** |
@@ -145,6 +145,23 @@ reasoningEfforts: { "off": none }
 实测：`/health` → `"images": true`；四象限测试图（红/绿/蓝/黄）答对，3.4 s；视觉塔以 CPU 运行（`own tower (qwen3vl_merger, 27 layers, width 1152) loaded in 0.4 s`），不占显存。
 
 > 0.1.59 的 `strata-vision` 读不了 `qwen4` tokenizer（`unknown pre-tokenizer type`），必须 0.2.25 的 own-tower 版本。
+
+## 6.2 长上下文：793K 深度实测通过
+
+在单槽、`--max-context 1048576`、`--kv q4_0`、**不加 `--rope-scaling`** 的配置下：
+
+| 深度 | prompt tokens | 耗时 | 结果 |
+|---|---|---|---|
+| 253K | 252,925 | 166 s | ✅ 命中 |
+| **409K** | 408,925 | 299 s | ✅ 命中（两个位置） |
+| **793K** | 792,925 | **729 s** | ✅ **命中（两个位置）** |
+
+填充速率（冷态、单请求全量读）：253K ≈ 1525、409K ≈ 1368、793K ≈ **1088 tok/s**；峰值内存 24.5/31.9 GB、显存 6.8/11.3/9.9 GB。
+
+**两条结论**：
+
+1. 引擎启动时那条 `past the model's trained context of 262144, no rope scaling is active` 是**保守警告**（它按 `--yarn-orig-ctx` 默认 262144 判断），模型文件自己的 `qwen4exp.context_length = 1048576` 才是准的——**400K/793K 不扩上下文也答得对**；
+2. 所以 `contextWindow: 1048576` 有实测支撑，前提是**单会话、单请求 prompt ≲800K**。
 
 ## 7. 第三方来源与许可
 
