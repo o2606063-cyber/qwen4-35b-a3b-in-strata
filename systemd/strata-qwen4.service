@@ -1,0 +1,18 @@
+[Unit]
+Description=Strata serve - Qwen4-35B-A3B (IQ4_XS split + MTP, 1M ctx)
+After=network-online.target
+Wants=network-online.target
+Conflicts=llama-qwen4.service strata-iq2xs.service
+
+[Service]
+Type=simple
+User=yu
+WorkingDirectory=/home/yu
+Environment=PATH=/home/yu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/yu/.local/bin/strata serve --profile /home/yu/profiles/qwen4_strata_1m.json --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

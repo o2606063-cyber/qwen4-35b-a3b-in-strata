@@ -1,0 +1,8 @@
+*.gguf
+*.bin
+pack/
+mtp/
+prompt-*.txt
+*.log
+__pycache__/
+.venv/
