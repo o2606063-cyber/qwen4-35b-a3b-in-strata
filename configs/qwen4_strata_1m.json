@@ -1,5 +1,5 @@
 {
- "exe": "/home/yu/src/Strata-0.2.25/build-q4lite/strata",
+ "exe": "/home/yu/src/Strata-0.2.27/build-q4lite/strata",
  "args": [
   "--vision",
   "--pack",
@@ -29,15 +29,13 @@
   "--kv",
   "q4_0",
   "--kv-resident",
-  "20480",
+  "1048576",
   "--gpu",
   "1,2,0",
   "--layer-split",
-  "15,27",
+  "16,32",
   "--prompt-cache-every",
-  "1024",
-  "--slots",
-  "2"
+  "1024"
  ],
  "cwd": "/home/yu/.local/share/strata/terminal/0.1.54",
  "tokenizer": "/home/yu/models/qwen4-35b-a3b/pack/tokenizer",
@@ -52,7 +50,7 @@
   0
  ],
  "gpus_asked": true,
- "layer_split": "15,27",
+ "layer_split": "16,32",
  "args_written": [
   "--vision",
   "--pack",
@@ -82,15 +80,13 @@
   "--kv",
   "q4_0",
   "--kv-resident",
-  "20480",
+  "1048576",
   "--gpu",
   "1,2,0",
   "--layer-split",
-  "15,27",
+  "16,32",
   "--prompt-cache-every",
-  "1024",
-  "--slots",
-  "2"
+  "1024"
  ],
  "host": "0.0.0.0",
  "open_browser": false,
@@ -122,5 +118,5 @@
   "threads": 16
  },
  "reasoning_effort": "none",
- "parallel": 2
+ "parallel": 1
 }

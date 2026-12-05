@@ -42,7 +42,7 @@
 | 显存 | 40 GB 合计 |
 | 内存 | 31.9 GB（DDR4） |
 | OS | Debian 13，驱动 580 系，CUDA 12.9 工具链 |
-| 引擎 | Strata **0.2.25** 自编译（`-DSTRATA_GEOMETRY=qwen4_35b_a3b -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES="60;86"`） |
+| 引擎 | Strata **0.2.27** 自编译（官方已内置 Qwen4，**无需本地补丁**；`-DSTRATA_GEOMETRY=q4_lite -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES="60;86"`） |
 | 视觉 | `strata-vision` 0.2.25 own-tower（**CPU 构建**，读取 `mmproj`，引擎加 `--vision`） |
 | 模型 | `synthetic0x/Qwen4-35B-A3B-Heretic-GGUF` 的 `IQ4_XS`（31.26 GiB）+ MTP 侧车 |
 

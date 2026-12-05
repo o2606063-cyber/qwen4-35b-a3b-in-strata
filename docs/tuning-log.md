@@ -219,3 +219,30 @@
 **结论**：100% 驻留把解码从 77.3 拉到 **84.7（+9.6%）**，8K 填充 −5.4%；"8K prompt + 300 token" 总延迟基本持平（11.15 vs 11.22 s），长回复明显更快 → 采用 16,32。
 
 **方法**：CUDA2（RTX 3050，8 GB）是上限决定者——它的层数 × 每层 256 个专家对 ≤ 它的槽数；两张 16 GB P100 多担层反而更好（槽够）。调完看日志两项即可判断：`expert cache N slots` 与 `X% of the experts resident`。
+---
+
+## 13. 官方 0.2.27 内置 Qwen4：不需要补丁，比我们的 0.2.25 快 2.2%（2026-12-05）
+
+上游在 **0.2.27（2026-12-04 20:00）** 合并了 Qwen4 支持（PR #7774）：`qsa_pattn.cu` 的 G 改为按几何推导、工具目录自带 `qwen4_split_gguf.py` / `qwen4_intake.py` / `mtp_qwen4_rt.py`，tokenizer 也认 `qwen4`。
+
+**编法（P100 仍需自编，官方包无 sm_60）**：
+
+```sh
+cmake -S engine -B build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
+      -DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES="60;86" \
+      -DCMAKE_CUDA_COMPILER=/usr/local/cuda-12.9/bin/nvcc -DSTRATA_GEOMETRY=q4_lite
+```
+
+13 分钟、0 错误、**无需改任何源码**（我们之前那两个补丁都不再需要）。
+
+**A/B（同机器、同 pack/split/MTP、单槽 1M、16,32、HTTP 端到端）**：
+
+| 引擎 | 解码（3 次） | 中位 | 14.6K 预填 |
+|---|---|---|---|
+| 0.2.25（我们打补丁的） | 55.7 / 62.2 / 62.2 | 62.2 | 1216 tok/s |
+| **0.2.27（官方）** | 57.0 / 63.6 / 63.7 | **63.6（+2.2%）** | 1222 tok/s |
+
+两者都是 100% 专家驻留（4096/4096/2048），识图都正常（0.2.27 直接复用 0.2.25 编的 `strata-vision`，1.5 s 答对四象图）。
+
+**结论**：生产已切到 0.2.27；以后升级只需换官方源码重编，不必再维护本地补丁。
