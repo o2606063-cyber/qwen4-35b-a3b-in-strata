@@ -1,0 +1,166 @@
+# P100 内核级加速：四条路径（+ 追加一条）的实测报告
+
+> 环境：Debian 13 · i5-12600KF · 31.9 GB RAM · **2×Tesla P100 16 GB (sm_60) + RTX 3050 8 GB (sm_86)**
+> 引擎：Strata 0.2.27 自编（`-DSTRATA_EXPERIMENTAL_SM60=ON -DCMAKE_CUDA_ARCHITECTURES="60;86"`）
+> 模型：Qwen4-35B-A3B（IQ4_XS）
+> 方法：① 独立微基准 ② 移植引擎 ③ 端到端 A/B（32K 冷填充 reused=0，给最高+中位）④ **正确性闸门**（non-finite logits=0 且与参考一致）
+
+**结论先行：五条路都没有带来 ≥5% 的端到端收益。每一条都给了可复现实验与"为什么不行"的量化原因。**
+
+---
+
+## 0. 先讲方法教训（比结论更重要）
+
+1. **优化前先上 profiler。** Strata 的 `STRATA_PREFILL_TIMING=1` 用 `pt.mark` 把**间隔记到前一个 mark**，所以"qsa attn 12.6%"这类数字混着同步等待。我据此连改三次内核，**全部 0%**。
+   判据：拿带宽反推量级——qsa attn 每层约读 33 MB、10 层 335 MB，按 300 GB/s 只需 ~1.1 ms，而计时给 202 ms ⇒ 那不是计算时间。
+2. **改之前先证明那条代码路径会被执行。** 同一功能在引擎里常有多套实现（wmma / native-fused / fp16-dequant / MMQ）。我挂了自研 GEMM 到 `m.gemm.f16`，`[h2gemm]` 一次都没打印——P100 的专家路径走 `native_gu_fused`。
+3. **微基准必须填满 SM、必须和真实参考实现比、必须验证数值。** 我第一版拿"自己写的逐 MAC 解包"当基线，得出 HFMA2 快 5.7×，实机 0%；而真实基线是 cuBLAS。
+4. **`cudaFuncSetAttribute` / launch 的返回值必须检查。** shared 要 51.2 KB > P100 每 block 48 KB 上限 → 内核从未启动、静默回退，我一度以为"跑了但没提速"。
+
+---
+
+## 1. 真实瓶颈（nsys，2048-token 预填，内核总时间 2767.9 ms）
+
+| 类别 | 时间 | 占比 |
+|---|---|---|
+| **cuBLAS 稠密 GEMM** | ~1826 ms | **66%** |
+| attention | ~217 ms | 8% |
+| dequant | ~169 ms | 6% |
+| native 专家融合 | ~148 ms | 5% |
+| gdn | ~119 ms | 4% |
+| 类型转换（bf16→f32） | 54 ms | 2% |
+| 其他小算子 | ~230 ms | 8% |
+
+→ **三分之二的时间在 cuBLAS 上**；任何不改变 GEMM 工作量的内核优化，天花板只有剩下三分之一里的份额。
+
+---
+
+## 2. ① VABSDIFF4 模拟 dp4a
+
+**构造出的恒等式（已验证）**：掩码字节取 0/255 时 `|a−mask| = a` 或 `255−a`，因此
+
+```
+Σ|a−mask| = (S_a − S_M) + 255·|M| − S_M
+⇒ S_M = (S_a + 255·|M| − Σ|a−mask|) / 2      # S_M = 该二进制平面的部分点积
+   |M| = popc(mask)/8
+4-bit 有符号 w = n−8：dot = Σ_p 2^p·S_Mp − 8·S_a   # 最后一项是偏置校正
+```
+
+| 验证 | 结果 |
+|---|---|
+| 位平面分解 vs 直接点积 | **0 / 400 组不一致** |
+| 掩码恒等式恢复 S_M | **0 / 12,800 组不一致** |
+
+| 吞吐（56 块×256 线程，4096 元素×200 次） | 结果 |
+|---|---|
+| A 解包 + 整数乘加 | **194.8 GMAC/s** |
+| B VABSDIFF4 位平面 | **149.1 GMAC/s** |
+| **B/A** | **0.77×（慢 23%）** |
+
+原因：4-bit 要点积必须拆 4 个位平面，每 4 元素每平面都要 `vabsdiff4 + popc + 若干 ALU`（≈6 指令/4 MAC），而整数乘加只要 ~1 条/MAC。
+
+复现：`nvcc -O3 -arch=sm_60 -o v4d v4d.cu && ./v4d 0 && ./v4d 1`
+
+---
+
+## 3. ② HFMA2 packed FP16
+
+| 对照 | 吞吐 |
+|---|---|
+| 自研 tiled half2（BM=BN=64, BK=32, 4×4/线程, float2 累加） | **5.36 TFLOPS** |
+| cuBLAS `cublasGemmEx` | **7.30 TFLOPS** |
+| 比值 | **慢 1.36×**（两次复测一致） |
+
+形状 rows=2047 / N=2048 / K=2048。P100 非 tensor-core FP16 峰值 18.7 TFLOPS，cuBLAS 用到 39%。
+
+**端到端从未成功**：内核先因 shared 超限从未启动（静默回退）；修好后启动但 illegal memory access；而且专家路径不走 cuBLAS，我挂的调用点是死代码。
+
+---
+
+## 4. ③ 减指令 / 减搬运
+
+| 尝试 | 结果 |
+|---|---|
+| 跳过冗余 `iq_dequant_gu_f16/iq_dequant_f16`（新内核自己解到 shared） | **读到旧数据 → non-finite logits**：`m.dq_gu/m.dq_d` 是环形缓冲，其他路径仍会读它。撤回后归零。 |
+| 融合 dequant + GEMM | 见 ②，最终败给 cuBLAS |
+| 识别出的可省项 | `bf16_to_f32_kernel` 白吃 **54 ms**（806 次启动，占 1.9%），可考虑与消费者融合 |
+
+---
+
+## 5. ④ 3050 算子级 offload（三个变体全测）
+
+**算力**（attention GEMM S=3072/D=128）：3050 wmma **3.98 TFLOPS** vs P100 half2 **3.61** → 只快 10%。
+**带宽实测**：3050 H2D **12.35 GB/s** vs P100 3.33 GB/s（`nvidia-smi` 报 3050 "gen1 x8" 是误导）。
+**互连**：`cudaDeviceCanAccessPeer` 3050↔P100 **两向都不支持**；P100↔P100 支持但仅 **1.40 GB/s**（比经主机中转的 2.5 GB/s 还慢）。
+
+| 变体 | 结果 |
+|---|---|
+| 并发半 N（权重常驻两卡） | 1.28 ms vs 单卡 2.34 ms → **1.83× 加速** |
+| 并发 + 每轮传输 | 7.91 ms → **3.38× 更慢** |
+| 并发 + 双缓冲重叠传输 | 94.16 ms vs 25.95 ms（10 次） → **3.63× 更慢** |
+
+根因：每次 GEMM 必须传激活 X(12.6 MB) + 结果半边(8.4 MB) ≈ 21 MB @ ~2.5 GB/s ≈ 8.4 ms，而计算只有 2.6 ms —— **传输量是计算量的 3 倍多**，重叠也救不了（无 P2P 时 `cudaMemcpyPeerAsync` 走主机且不重叠）。
+**这同时否掉了"3050 常驻权重"方案**：常驻只省 W 的传输，激活每层每投影都要传。
+
+---
+
+## 6. ⑤（追加）自研/分组 GEMM 换掉 cuBLAS
+
+引擎按专家调 cuBLAS（M 只有几十到几百行），所以我扫了小 M：
+
+| M（行） | cuBLAS（N=1024,K=2048） | 自研 half2 | 自研/cuBLAS |
+|---|---|---|---|
+| 32 | **2.77 TFLOPS** | 0.42 | 6.58× |
+| 64 | 4.22 | 0.80 | 5.27× |
+| 128 | 5.42 | 1.59 | 3.40× |
+| 256 | 5.56 | 2.71 | 2.05× |
+| 2047 | 6.60 | 4.99 | 1.32× |
+
+down 形状（N=2048,K=512）同趋势。**小 M 下 cuBLAS 仍有 2.8–5.6 TFLOPS**（tall-skinny / split-K 之类策略），自研只开 16–32 个 block。
+另外引擎的 cuBLAS 调用参数与我们微基准完全一致（`CUBLAS_OP_T/OP_N`、`CUDA_R_16F`→`CUDA_R_32F`、`CUBLAS_COMPUTE_32F`，且有 `CUBLAS_GEMM_ALGO2` 兜底）→ 没有"换参数就变快"的空间。
+
+---
+
+## 7. 配置空间也已探到边界
+
+| 参数 | 最优 | 证据 |
+|---|---|---|
+| `--prefill`（分块） | **3072** | 2048 −2.7%、2560 −1.5%、4608 −1.3%、6144 −3.9% |
+| `--prefill-pipe` | **1** | 2 → 预填 −31% |
+| `--pipeline-windows` | 2/4/8 等价 | ±0.2% |
+| `--kv-resident` | 20480 ~ 1048576 均可 | 600000 曾致预填 −48%（抢专家槽） |
+| 拓扑 | 双卡 20/20 | 三卡填充只快 2-6%，解码慢 7-18% |
+
+---
+
+## 8. 复现命令
+
+```bash
+# ① 位平面 vs 整数乘加
+nvcc -O3 -arch=sm_60 -o v4d v4d.cu && ./v4d 0 && ./v4d 1
+
+# ② 自研 half2 GEMM vs cuBLAS（大 M / 小 M）
+nvcc -O3 -arch=sm_60 -o h2vcublas h2vcublas.cu -lcublas && ./h2vcublas
+nvcc -O3 -arch=sm_60 -o mgemm   mgemm.cu   -lcublas && ./mgemm
+
+# ④ 互连与并发分摊
+nvcc -O3 -o p2p p2p.cu && CUDA_VISIBLE_DEVICES=0,1,2 ./p2p
+nvcc -O3 -arch=sm_60 -arch=sm_86 -o splitio splitio.cu -lcublas && CUDA_VISIBLE_DEVICES=0,1 ./splitio
+
+# 真实内核时间
+/usr/local/cuda-12.9/bin/nsys profile --force-overwrite true -o prof --trace cuda \
+  ./strata --serve --pack <PACK> --native <MODEL> --gpu 1,2 --layer-split 20 \
+  --max-context 1048576 --prefill 3072 --prefill-pipe 1 --kv q4_0 --kv-resident 1048576 \
+  --expert-cache auto --expert-profile <PACK>/expert-profile.bin < prompt.txt
+/usr/local/cuda-12.9/bin/nsys stats --report cuda_gpu_kern_sum prof.nsys-rep
+```
+
+---
+
+## 9. 结论
+
+在现有硬件（**无卡间 P2P**）与 cuBLAS 已高效的前提下：
+
+- 四条规定路径 + 追加的分组 GEMM 路线**全部走到底**，无可用的内核级加速空间；
+- 真实瓶颈是 **cuBLAS 稠密 GEMM 的绝对算力**（占 66%，已达 6-7 TFLOPS / 峰值 18.7 的 33-39%）；
+- 想更快只有两条结构性路线：**减少 GEMM 工作量**（更小/更高效的模型）或**换硬件**（可用的 P2P 链路、tensor core 卡、更大内存让模型全驻留）。

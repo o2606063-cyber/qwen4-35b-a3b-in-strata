@@ -106,6 +106,7 @@ strata serve --profile configs/qwen4_strata_1m.json --host 127.0.0.1 --port 8080
 - 解码演进：54.8（无 MTP）→ 65.5（spec4/p0.8）→ 71.4（spec2/p0.9）→ 76.6（18,32）→ 75.2（3072/p0.95）→ 72（15,27，换填充）；
 - 上下文能力：512K / 768K / 1M 的实测（能加载 ≠ 能用，看每卡专家槽数）；
 - **14 项已排除**：`--kv int8`、`--kv k8v4`、`--mtp-q4 *`、`STRATA_PIPED_CONCURRENT=1`、多槽 `--slots`、3050 当 helper cache、`--prefill 8192/1024`、`spec 3/4`、`pipeline-windows 8/2`、`--prompt-cache-root`、`--prompt-cache-spread` 等。
+- **内核级加速的五条路全部实测无收益**（VABSDIFF4 位平面 0.77×、HFMA2 5.36 vs cuBLAS 7.30 TFLOPS、跳过 dequant 导致 non-finite、3050 offload 因无 P2P 反而慢 3.4-3.6×、分组 GEMM 在小 M 仍输 cuBLAS），含全部复现命令与真实内核画像：见 [docs/kernel-accel.md](docs/kernel-accel.md)。
 
 ## 5. 怎么用 DSH / OpenAI 客户端
 
