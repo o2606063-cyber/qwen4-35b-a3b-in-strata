@@ -200,7 +200,20 @@ nvcc -O3 -arch=sm_60 -arch=sm_86 -o splitio splitio.cu -lcublas && CUDA_VISIBLE_
 
 ---
 
-## 10. 结论
+## 10. 还剩什么：③ 的"双流重叠 dequant"是唯一可能 ≥5% 的候选（收益上限 6.1%）
+
+从 nsys 的真实内核画像里可以直接读出上限：**dequant 两个 kernel 合计 169 ms / 2768 ms = 6.1%**。
+
+- 现状：`dequant_gu → cuBLAS → dequant_flat → cuBLAS` 全在**同一条 stream 上串行**，dequant 的 169 ms 期间 tensor core 完全空闲；
+- 可做的改法：专家循环里用**双流 + event**，让"专家 e+1 的 dequant（stream B）"与"专家 e 的 GEMM（stream A）"重叠，把 169 ms 藏进 GEMM 里；
+- **收益上限 6.1%**，实际取决于 dequant 与 GEMM 的比例是否匹配（小 M 时 GEMM 更短，能藏的比例下降）；
+- 风险：`m.dq_gu[q]` 是**环形缓冲**且被其他路径读取（这也是"跳过 dequant"会 non-finite 的原因），双缓冲必须保证每个消费者看到正确的槽位，改错就是 non-finite。
+
+**这是四条路径里唯一还没有被实测排除、且上限超过 5% 的想法。**
+
+---
+
+## 11. 结论
 
 在现有硬件（**卡间 P2P 只有 1.36–1.40 GB/s，3050 完全没有 P2P**）与 cuBLAS 已高效的前提下：
 
