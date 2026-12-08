@@ -160,6 +160,32 @@ hacc[r][c] = __hfma2(a[r], b, hacc[r][c]);
 
 因此给 host 侧加了**类型白名单**（只允许 `ty == 23`），避免它在其他量化上静默产出非有限 logits。
 
+### 3.4 深度验证与稳定性（上生产前的检查，全部通过）
+
+| 深度 | baseline（cuBLAS） | HFMA2（HN=32） | 变化 |
+|---|---|---|---|
+| 32K | 1171–1174 | 1210 | **+3.3%（中位）/ +3.5%（最高）** |
+| **96K** | 1200 | **1244** | **+3.7% / +3.8%** |
+
+深上下文反而略好（专家 GEMM 占比更高）。
+
+| 稳定性检查 | 结果 |
+|---|---|
+| 连续两次冷启动 | 各 **27 s** 就绪 |
+| 多轮对话 3 轮 × 2 次 | 每轮均有回答；首轮 0.50 s，后续 0.33–0.35 s |
+| `non-finite` | **0** |
+| `illegal / ERR / FATAL / abort` | **0** |
+
+**怎么开 / 怎么回滚**（这次不自动执行，交给人拍板）：
+
+```bash
+sudo bash scripts/switch-hfma2.sh status   # 看当前指向
+sudo bash scripts/switch-hfma2.sh on       # 切到 HFMA2（预填 +3.3%~+3.7%）
+sudo bash scripts/switch-hfma2.sh off      # 回滚到官方源码引擎
+```
+
+脚本会自动备份 unit 文件、改 `ExecStart` 指向 `build-hfma2/strata` 并加 `Environment=STRATA_PF_HFMA2=1`，重启后等 8080 返回 200 再报告。
+
 **正确性闸门**：两档 `non-finite = 0`；4 道问答（巴黎 / 391 / `dlrow olleh` / 有色金属）两引擎**答案完全一致 4/4**。
 
 **为什么慢**：两种深度差距几乎相同（−16.0% vs −16.7%），说明**不是占用率问题**（64K 时每个专家约 2000 行，grid 已有 512 个 block，SM 早已打满），而是内核每 FLOP 的算术效率本身不如 cuBLAS——与微基准的 5.36 vs 7.30 TFLOPS 一致。
